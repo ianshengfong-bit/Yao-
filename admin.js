@@ -21,7 +21,8 @@ export function createAdministration({getUser, getProjects, getSearch, isActive,
     let month = todayISO().slice(0, 7), selectedDate = todayISO();
     let generating = false, generationRequested = false, busy = false, lastToday = todayISO();
     let returnFocus = null, returnSelector = '', dialogKind = '', dialogId = '', dialogEpoch = 0;
-    let quickDraft = {title:'',date:todayISO(),projectId:'',recipient:'監造'}, notice = null, mobileSearchOpen = false;
+    let quickDraft = {title:'',date:todayISO(),projectId:'',recipient:'監造'}, notice = null, mobileSearchOpen = false, searchRenderTimer = null;
+    let projectNameCache = {source:null, map:new Map()};
     const app = document.querySelector('#app');
     const overlay = document.createElement('div');
     overlay.className = 'modal-backdrop hidden admin-modal-backdrop';
@@ -58,7 +59,13 @@ export function createAdministration({getUser, getProjects, getSearch, isActive,
     function scoped(includeArchived = false) {
         return tasks.filter(t => (projectId === 'all' || t.projectId === projectId) && (includeArchived || !t.archived));
     }
-    const projectName = id => getProjects().find(p => p.id === id)?.name || '案場已移除';
+    const projectName = id => {
+        const list = getProjects();
+        if (projectNameCache.source !== list) {
+            projectNameCache = {source:list, map:new Map(list.map(p => [String(p.id), p.name]))};
+        }
+        return projectNameCache.map.get(String(id)) || '案場已移除';
+    };
     function projectOptions(selected) {
         return '<option value="">選擇案場</option>' + getProjects().filter(p => !p.archived || p.id === selected).map(p => `<option value="${e(p.id)}" ${p.id === selected ? 'selected' : ''}>${e(p.name)}${p.archived ? '（已封存）' : ''}</option>`).join('');
     }
@@ -264,7 +271,14 @@ export function createAdministration({getUser, getProjects, getSearch, isActive,
         const project = chosenProject();
         updateBadge();
         const activeProjects = getProjects().filter(p => !p.archived);
-        const due = id => tasks.filter(t => (id === 'all' || t.projectId === id) && !t.archived && t.status !== '已完成' && t.date <= todayISO()).length;
+        const dueByProject = new Map(); let dueTotal = 0; const today = todayISO();
+        for (const t of tasks) {
+            if (!t.archived && t.status !== '已完成' && t.date <= today) {
+                dueTotal++;
+                dueByProject.set(t.projectId, (dueByProject.get(t.projectId) || 0) + 1);
+            }
+        }
+        const due = id => id === 'all' ? dueTotal : (dueByProject.get(id) || 0);
         const moreProjects = getProjects().some(p => p.archived) || activeProjects.length > 6;
         const projectSelect = `<div class="admin-project-bar"><div class="admin-project-chips" role="group" aria-label="選擇案場">${[{id:'all',name:'全部案場'},...activeProjects].map(p => `<button class="${projectId === p.id ? 'active' : ''}" data-admin="project" data-project="${e(p.id)}" aria-pressed="${projectId === p.id}">${e(p.name)}${due(p.id) ? `<span>${due(p.id)}</span>` : ''}</button>`).join('')}</div>${moreProjects ? `<select id="adminProject" aria-label="更多案場"><option value="all">全部案場</option>${getProjects().map(p => `<option value="${e(p.id)}" ${p.id === projectId ? 'selected' : ''}>${e(p.name)}${p.archived ? '（已封存）' : ''}</option>`).join('')}</select>` : ''}</div>`;
         let content;
@@ -503,7 +517,7 @@ export function createAdministration({getUser, getProjects, getSearch, isActive,
     app.addEventListener('click',click);
     overlay.addEventListener('click',event => { if (event.target === overlay) closeDialog(); else click(event); });
     app.addEventListener('input',event => {
-        if (event.target.id === 'adminMobileSearch') { const search = document.querySelector('#searchInput'); if (search) search.value = event.target.value; if (!event.isComposing) render(); }
+        if (event.target.id === 'adminMobileSearch') { const search = document.querySelector('#searchInput'); if (search) search.value = event.target.value; if (!event.isComposing) { clearTimeout(searchRenderTimer); searchRenderTimer = setTimeout(render, 90); } }
         if (event.target.id === 'adminQuickTitle') quickDraft.title = event.target.value;
         if (event.target.id === 'adminQuickDate') quickDraft.date = event.target.value;
         if (event.target.id === 'adminQuickProject') quickDraft.projectId = event.target.value;

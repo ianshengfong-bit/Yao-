@@ -1,24 +1,24 @@
-const CACHE_NAME = "yao-workspace-20261118-2";
+const CACHE_NAME = "yao-workspace-20261214-1";
 
 const FILES_TO_CACHE = [
     "./",
     "./index.html",
     "./style.css",
-    "./app.js?v=20261118-2",
-    "./workspace.js?v=20261118-2",
+    "./app.js?v=20261214-1",
+    "./workspace.js?v=20261214-1",
     "./workspace.css",
-    "./workspace-refresh.css?v=20261118-2",
+    "./workspace-refresh.css?v=20261214-1",
     "./capture-date.js",
     "./capture-plan.js",
     "./capture-store.js",
     "./capture-view.js",
     "./swipe.js",
     "./item-form.js",
-    "./yao-theme.css?v=20261118-2",
-    "./yao-mobile.css?v=20261118-2",
+    "./yao-theme.css?v=20261214-1",
+    "./yao-mobile.css?v=20261214-1",
     "./field-views.js",
     "./smart-entry.js",
-    "./admin.js?v=20261118-2",
+    "./admin.js?v=20261214-1",
     "./admin-status.js",
     "./admin-dom.js",
     "./admin-core.js",
@@ -97,72 +97,36 @@ self.addEventListener("activate", event => {
 
 
 /* =========================================
-   網路優先
-   有網路 → 使用最新資料
-   沒網路 → 使用快取
+   靜態檔案：先用快取立刻開啟，背景更新
+   頁面導覽：網路優先，沒網路才用快取
+   （舊版全部網路優先，快取等於沒加速到啟動）
 ========================================= */
 
 self.addEventListener("fetch", event => {
+    if (event.request.method !== "GET") return;
+    if (new URL(event.request.url).origin !== self.location.origin) return;
 
-    if (event.request.method !== "GET") {
+    const updateCache = response => {
+        if (response && response.status === 200 && response.type === "basic") {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then(cache => cache.put(event.request, clone));
+        }
+        return response;
+    };
+
+    if (event.request.mode === "navigate") {
+        event.respondWith(
+            fetch(event.request)
+                .then(updateCache)
+                .catch(() => caches.match("./index.html"))
+        );
         return;
     }
 
-
-    if (new URL(event.request.url).origin !== self.location.origin) return;
-
     event.respondWith(
-
-        fetch(event.request)
-
-            .then(response => {
-
-                /*
-                 * 網路成功
-                 * 更新快取
-                 */
-
-                if (
-                    response &&
-                    response.status === 200 &&
-                    response.type === "basic"
-                ) {
-
-                    const responseClone =
-                        response.clone();
-
-
-                    caches.open(CACHE_NAME)
-                        .then(cache => {
-
-                            cache.put(
-                                event.request,
-                                responseClone
-                            );
-
-                        });
-
-                }
-
-
-                return response;
-
-            })
-
-            .catch(() => {
-
-                /*
-                 * 沒網路
-                 * 使用快取
-                 */
-
-                return caches.match(
-                    event.request
-                );
-
-            })
-
+        caches.match(event.request).then(cached => {
+            const network = fetch(event.request).then(updateCache).catch(() => cached);
+            return cached || network;
+        })
     );
-
 });
-

@@ -264,3 +264,13 @@ html:root body .field-row .field-row-edit:hover{color:var(--t-ink);border-color:
 /* 小清單只有勾框和字可以點，旁邊空白點了是展開卡片，不會誤勾 */
 html:root body .field-tick{width:auto!important;max-width:100%}
 .field-tick-more{padding:4px 6px;color:var(--t-muted);font-size:13px;cursor:pointer}
+
+/* 手機上固定列的 backdrop blur 很吃 GPU，捲動時容易鈍；改用近乎不透明的底色。 */
+@media (max-width:820px){
+  html:root body .next-mobile-nav,
+  html:root body .admin-mobile-header,
+  html:root body .admin-mobile-add{
+    backdrop-filter:none!important;
+    -webkit-backdrop-filter:none!important;
+  }
+}

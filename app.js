@@ -40,7 +40,7 @@ import {
 import {capturePlan} from './capture-plan.js';
 import {fieldList,projectSummaryCard,rowCard,showUndo,splitChecklist,rowChecklist,frequentThings,noteEditing} from './field-views.js';
 
-import {createAdministration} from "./admin.js?v=20261118-2";
+import {createAdministration} from "./admin.js?v=20261214-1";
 import {createAdminStore} from "./admin-store.js";
 import {reminderMoments, telegramSchedule, validReminderTime} from "./reminder-core.js";
 
@@ -135,6 +135,13 @@ let currentUser = null;
 let items = [];
 
 let projects = [];
+let projectById = new Map();
+let renderFrame = null;
+let searchRenderTimer = null;
+function setProjects(list) {
+    projects = list;
+    projectById = new Map(list.map(p => [String(p.id), p]));
+}
 
 let currentPage = "dashboard";
 
@@ -1338,7 +1345,7 @@ async function startRealtimeData() {
 
     items = [];
 
-    projects = [];
+    setProjects([]);
 
     inboxNotes = [];
 
@@ -1376,7 +1383,7 @@ async function startRealtimeData() {
 
             snapshot => {
 
-                projects =
+                setProjects(
                     snapshot.docs.map(
                         docItem => ({
 
@@ -1386,7 +1393,8 @@ async function startRealtimeData() {
                             ...docItem.data()
 
                         })
-                    );
+                    )
+                );
 
                 projectsReady = true;
 
@@ -1479,18 +1487,9 @@ async function startRealtimeData() {
                         );
 
                 updateInboxNavCount();
-
-                if (currentPage === "inbox" && dataReady) {
-                    render();
+                if (dataReady && ["dashboard", "inbox", "records"].includes(currentPage)) {
+                    scheduleRender();
                 }
-
-        // V5.3.2：待整理資料一有變化，立即刷新目前畫面
-        // Dashboard／待整理頁直接更新，不必切換分頁
-        if (currentPage === "dashboard" || currentPage === "inbox" || currentPage === "records") {
-            render();
-        } else {
-            updateInboxNavCount?.();
-        }
 },
 
             error => {
@@ -1519,7 +1518,7 @@ function updateDataReady() {
             "YAO：Firebase 資料全部準備完成"
         );
 
-        render();
+        scheduleRender();
 
         checkDueReminders();
 
@@ -1565,7 +1564,7 @@ function stopRealtimeData() {
 
     items = [];
 
-    projects = [];
+    setProjects([]);
 
     inboxNotes = [];
 
@@ -1587,13 +1586,7 @@ function stopRealtimeData() {
 ========================================================= */
 
 function getProject(id) {
-
-    return projects.find(
-        p =>
-            String(p.id) ===
-            String(id)
-    );
-
+    return projectById.get(String(id));
 }
 
 
@@ -1673,7 +1666,20 @@ function filteredItems() {
 主 Render
 ========================================================= */
 
+// 合併同一幀內多次資料同步觸發的重畫，避免整頁 innerHTML 連續重建。
+function scheduleRender() {
+    if (renderFrame !== null) return;
+    renderFrame = requestAnimationFrame(() => {
+        renderFrame = null;
+        render();
+    });
+}
+
 function render() {
+    if (renderFrame !== null) {
+        cancelAnimationFrame(renderFrame);
+        renderFrame = null;
+    }
 
     window.dispatchEvent(new Event('yao:before-render'));
 
@@ -7409,10 +7415,12 @@ const searchInput =
 
 if (searchInput) {
 
-    searchInput.addEventListener(
-        "input",
-        render
-    );
+    searchInput.addEventListener("input", event => {
+        if (event.isComposing) return;
+        clearTimeout(searchRenderTimer);
+        searchRenderTimer = setTimeout(scheduleRender, 90);
+    });
+    searchInput.addEventListener("compositionend", scheduleRender);
 
 }
 

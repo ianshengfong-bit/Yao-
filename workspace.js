@@ -114,7 +114,7 @@ enhanceItemForm();
       const now=today();
       const active=work.filter(i=>!i.done);
       const order=(a,b)=>`${a.date||''} ${a.time||''}`.localeCompare(`${b.date||''} ${b.time||''}`);
-      return {today:active.filter(x=>x.date===now).sort(order),next:active.filter(x=>x.date>now).sort(order),late:active.filter(x=>x.date&&x.date<now).sort(order),recent:[...work].sort((a,b)=>order(b,a)).slice(0,7),projects:bridge.projects.filter(p=>!p.archived).map(p=>({...p,open:active.filter(x=>String(x.projectId)===String(p.id)).length,done:work.filter(x=>String(x.projectId)===String(p.id)&&x.done).length})), pending:active.length,projectTotal:bridge.projects.filter(p=>!p.archived).length};
+      return {today:active.filter(x=>x.date===now).sort(order),next:active.filter(x=>x.date>now).sort(order),late:active.filter(x=>x.date&&x.date<now).sort(order),recent:[...work].sort((a,b)=>order(b,a)).slice(0,7),projects:(()=>{const counts=new Map();for(const x of work){const k=String(x.projectId),c=counts.get(k)||{open:0,done:0};if(x.done)c.done++;else c.open++;counts.set(k,c)}return bridge.projects.filter(p=>!p.archived).map(p=>({...p,...(counts.get(String(p.id))||{open:0,done:0})}))})(), pending:active.length,projectTotal:bridge.projects.filter(p=>!p.archived).length};
     }
     const stats=[...app.querySelectorAll(':scope > .grid.stats .stat-value')].map(x=>+(x.textContent||'').replace(/[^\d]/g,'')||0);
     const cards=[...app.querySelectorAll('.dashboard-work-grid > .card')];

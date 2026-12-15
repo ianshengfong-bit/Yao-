@@ -26,7 +26,7 @@ enhanceItemForm();
   const dateShort = x => x ? String(x).slice(5).replace('-','/') : '未排日期';
   const weekday = d => ['週日','週一','週二','週三','週四','週五','週六'][d.getDay()];
   const today = () => {const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`};
-  const navNames = {dashboard:['◈','總覽'],records:['▤','工作紀錄'],projects:['◇','我的案場'],calendar:['▦','行事曆'],reminders:['◉','提醒中心'],administration:['▧','工程行政'],logistics:['▣','進料／出貨'],people:['♙','人員安排'],inspection:['◎','查驗'],inbox:['▥','隨手記']};
+  const navNames = {dashboard:['⌂','今天'],records:['▤','工作紀錄'],projects:['◇','我的案場'],calendar:['▦','行事曆'],reminders:['◉','提醒中心'],administration:['▧','工程行政'],logistics:['▣','進料／出貨'],people:['♙','人員安排'],inspection:['◎','查驗'],inbox:['▥','隨手記']};
   const stored = key => {try{return localStorage.getItem(key)}catch{return null}};
   const save = (key, value) => {try{localStorage.setItem(key,value)}catch{}};
   // New key for the 2026-10 dark redesign so every device starts dark once.
@@ -135,11 +135,20 @@ enhanceItemForm();
   let mobileBar, menuToggle, menuBackdrop;
   function setupMobileNavigation(){
     mobileBar=document.createElement('nav');mobileBar.className='next-mobile-nav';mobileBar.setAttribute('aria-label','主要導覽');
-    for(const key of ['dashboard','records','projects','calendar']){
+    // 手機底部 5 格：今天／案場／＋記錄／查驗／更多（其餘功能在更多選單裡）
+    for(const key of ['dashboard','projects']){
       const b=document.createElement('button');b.type='button';b.dataset.mobilePage=key;
       b.innerHTML=`<span aria-hidden="true">${navNames[key][0]}</span><small>${navNames[key][1]}</small>`;
       b.addEventListener('click',()=>{openPage(key);closeMenu()});mobileBar.append(b);
     }
+    const plus=document.createElement('button');plus.type='button';plus.className='yh-nav-plus';
+    plus.innerHTML='<span aria-hidden="true">＋</span><small>記錄</small>';
+    plus.setAttribute('aria-label','快速記錄');
+    plus.addEventListener('click',()=>{closeMenu(false);if(window.YaoWorkCamera?.openQuickMenu)window.YaoWorkCamera.openQuickMenu();else window.openInboxModal?.()});
+    mobileBar.append(plus);
+    const inspection=document.createElement('button');inspection.type='button';inspection.dataset.mobilePage='inspection';
+    inspection.innerHTML=`<span aria-hidden="true">${navNames.inspection[0]}</span><small>${navNames.inspection[1]}</small>`;
+    inspection.addEventListener('click',()=>{openPage('inspection');closeMenu()});mobileBar.append(inspection);
     menuToggle=document.createElement('button');menuToggle.type='button';menuToggle.innerHTML='<span aria-hidden="true">☰</span><small>更多</small>';
     menuToggle.setAttribute('aria-label','開啟更多選單');menuToggle.setAttribute('aria-expanded','false');menuToggle.setAttribute('aria-controls','nav');
     menuToggle.addEventListener('click',()=>{
@@ -156,7 +165,7 @@ enhanceItemForm();
   }
   function syncMobileNavigation(p){
     mobileBar?.querySelectorAll('[data-mobile-page]').forEach(b=>{b.classList.toggle('selected',b.dataset.mobilePage===p);if(b.dataset.mobilePage===p)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');});
-    menuToggle?.classList.toggle('selected',!['dashboard','records','projects','calendar'].includes(p));
+    menuToggle?.classList.toggle('selected',!['dashboard','projects','inspection'].includes(p));
   }
 
   let renderPending=false;
@@ -166,10 +175,10 @@ enhanceItemForm();
     const p=page();document.body.dataset.yaoNextPage=p;
     syncMobileNavigation(p);
     if(!logged){fieldHome.reset();draft='';next.replaceChildren();next.dataset.built='';document.body.classList.remove('next-menu-open');}
-    const title=document.getElementById('pageTitle');if(title&&p==='dashboard')title.textContent='總覽';
+    const title=document.getElementById('pageTitle');if(title&&p==='dashboard')title.textContent='今天';
     const eyebrow=system.querySelector('.topbar .eyebrow');if(eyebrow)eyebrow.textContent=work?'我的工程':'工程行政';
     const other=document.getElementById('nextMore');if(other?.querySelector('.nav-item.active'))other.open=true;
-    if(work&&p==='dashboard'&&window.YaoWorkspace?.ready()){
+    if(false&&work&&p==='dashboard'&&window.YaoWorkspace?.ready()){
       if(!next.isConnected){next.dataset.built='';next.id='yaoNextDashboard';next.className='next-dashboard';app.prepend(next);}
       if(!next.dataset.built || dataDirty){next.dataset.built='1';dataDirty=false;layout();}
     }
@@ -186,7 +195,7 @@ enhanceItemForm();
   function restoreScroll(){if(!savedScroll||savedScroll.page!==page())return;for(const [el,top] of savedScroll.list)if(el.scrollTop!==top)el.scrollTop=top}
   window.addEventListener('yao:before-render',rememberScroll);
   window.addEventListener('yao:rendered',()=>{
-    if(isField()&&page()==='dashboard'&&next.dataset.built&&!next.isConnected){app.prepend(next)}
+    /* 新首頁不再疊加舊 field home */
     restoreScroll();
   });
   window.addEventListener('yao:before-render',()=>{
@@ -204,7 +213,7 @@ enhanceItemForm();
   new MutationObserver(schedule).observe(system,{attributes:true,attributeFilter:['class']});
   document.addEventListener('keydown',e=>{
     if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&isField()){
-      e.preventDefault();if(page()!=='dashboard'){openPage('dashboard');setTimeout(()=>document.getElementById('nextSmartInput')?.focus(),60)}else document.getElementById('nextSmartInput')?.focus();
+      e.preventDefault();window.openInboxModal?.();
     }
   });
   document.addEventListener('pointerdown',e=>{

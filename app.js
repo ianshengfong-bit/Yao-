@@ -40,7 +40,7 @@ import {
 import {capturePlan} from './capture-plan.js';
 import {fieldList,projectSummaryCard,rowCard,showUndo,splitChecklist,rowChecklist,frequentThings,noteEditing} from './field-views.js';
 
-import {createAdministration} from "./admin.js?v=20261214-1";
+import {createAdministration} from "./admin.js?v=20261215-1";
 import {createAdminStore} from "./admin-store.js";
 import {reminderMoments, telegramSchedule, validReminderTime} from "./reminder-core.js";
 
@@ -1726,7 +1726,7 @@ function render() {
     const titles = {
 
         dashboard:
-            "總覽",
+            "今天",
 
         administration:
             "行政",
@@ -2187,216 +2187,239 @@ async function removePendingInboxNoteAfterSave() {
 儀表板
 ========================================================= */
 
+function homeGreeting() {
+    const hour = new Date().getHours();
+    if (hour < 5) return "夜深了";
+    if (hour < 11) return "早安";
+    if (hour < 14) return "午安";
+    if (hour < 18) return "下午好";
+    return "晚安";
+}
+
+function homeTaskIcon(item) {
+    const type = String(item.type || "");
+    if (type.includes("查驗")) return ["🧾", "yh-i2"];
+    if (type.includes("進料") || type.includes("出貨")) return ["📦", "yh-i5"];
+    if (type.includes("人員")) return ["👷", "yh-i3"];
+    if (type.includes("紀錄")) return ["📝", "yh-i4"];
+    return ["🔧", "yh-i1"];
+}
+
+function homeTaskCard(item) {
+    const project = getProject(item.projectId);
+    const [icon, iconClass] = homeTaskIcon(item);
+    const meta = [project?.name || "未指定案場", item.type || "工作", item.note ? String(item.note).trim() : ""]
+        .filter(Boolean).join(" · ");
+    return `
+        <div class="yh-task ${item.done ? "is-done" : ""}" role="button" tabindex="0"
+             onclick="toggleDone('${esc(item.id)}')"
+             onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();toggleDone('${esc(item.id)}')}"
+             aria-label="${item.done ? "恢復" : "完成"} ${esc(item.title)}">
+            <span class="yh-ic ${iconClass}" aria-hidden="true">${icon}</span>
+            <span class="yh-task-body">
+                <b>${esc(item.title)}</b>
+                <small>${esc(meta)}</small>
+            </span>
+            ${item.time ? `<span class="yh-time">${esc(item.time)}</span>` : ""}
+            <button type="button" class="yh-edit" onclick="event.stopPropagation();editItem('${esc(item.id)}')">編輯</button>
+            <span class="yh-check" aria-hidden="true">${item.done ? "✓" : ""}</span>
+        </div>`;
+}
+
+/* 語音記錄：能用瀏覽器語音辨識就直接轉文字進隨手記，不支援就開快速記錄讓使用者用鍵盤麥克風。 */
+function homeVoiceRecord() {
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!Recognition) {
+        openInboxModal();
+        toast("這台裝置不支援直接語音辨識，可用鍵盤上的麥克風講");
+        return;
+    }
+    const recognition = new Recognition();
+    recognition.lang = "zh-TW";
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+    toast("🎙️ 請開始說話…");
+    recognition.onresult = event => {
+        const text = event.results?.[0]?.[0]?.transcript?.trim() || "";
+        openInboxModal();
+        const field = document.querySelector("#inboxText");
+        if (field && text) {
+            field.value = text;
+            field.dispatchEvent(new Event("input", { bubbles: true }));
+            field.focus({ preventScroll: true });
+        }
+    };
+    recognition.onerror = event => {
+        if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+            openInboxModal();
+            toast("麥克風未授權，可用鍵盤上的麥克風講");
+        } else if (event.error !== "aborted" && event.error !== "no-speech") {
+            toast("語音辨識失敗，請再試一次");
+        }
+    };
+    try { recognition.start(); } catch { openInboxModal(); }
+}
+
+/* 今日收尾：彙整今日完成／未結／本機照片，產生文字複製到剪貼簿。 */
+async function homeCloseout() {
+    const todayItems = items.filter(x => x.date === isoToday);
+    const done = todayItems.filter(x => x.done);
+    const open = todayItems.filter(x => !x.done);
+    const overdue = items.filter(x => !x.done && x.date && x.date < isoToday);
+    const tomorrow = addDaysFromISO(isoToday, 1);
+    const tomorrowItems = items
+        .filter(x => !x.done && x.date === tomorrow)
+        .sort((a, b) => String(a.time || "").localeCompare(String(b.time || "")));
+    let photoText = "本機照片：0 張";
+    try {
+        const summary = await window.YaoWorkCamera?.summaryOn?.(isoToday);
+        if (summary) {
+            const parts = Object.entries(summary.byCategory || {})
+                .map(([category, count]) => `${category} ${count} 張`).join("、");
+            photoText = `本機照片：${summary.count} 張${parts ? `（${parts}）` : ""}`;
+        }
+    } catch {}
+    const line = item => {
+        const project = getProject(item.projectId)?.name || "未指定案場";
+        return `- ${item.time ? item.time + " " : ""}[${project}] ${item.title}${item.note ? `（${String(item.note).trim()}）` : ""}`;
+    };
+    const text = [
+        `【今日收尾 ${isoToday.replaceAll("-", "/")}】`,
+        "",
+        `✅ 今日完成（${done.length}）`,
+        ...(done.length ? done.map(line) : ["- 無"]),
+        "",
+        `⏳ 今日未結（${open.length}）`,
+        ...(open.length ? open.map(line) : ["- 無"]),
+        ...(overdue.length ? ["", `⚠️ 逾期未結（${overdue.length}）`, ...overdue.slice(0, 10).map(line)] : []),
+        "",
+        `📷 ${photoText}`,
+        `📥 待整理：${inboxNotes.length} 筆`,
+        "",
+        `🔜 明天（${tomorrow.replaceAll("-", "/")}，${tomorrowItems.length} 件）`,
+        ...(tomorrowItems.length ? tomorrowItems.map(line) : ["- 尚無安排"])
+    ].join("\n");
+    try {
+        await navigator.clipboard.writeText(text);
+        toast("今日收尾已複製，可貼給 Claude 或 LINE");
+    } catch {
+        if (navigator.share) {
+            try { await navigator.share({ text }); return; } catch {}
+        }
+        toast("複製失敗，請確認瀏覽器剪貼簿權限");
+    }
+}
+
 function renderDashboard(data) {
+    const byTime = (a, b) => String(a.time || "99:99").localeCompare(String(b.time || "99:99"));
+    const todayItems = items.filter(x => x.date === isoToday)
+        .sort((a, b) => Number(a.done) - Number(b.done) || byTime(a, b));
+    const doneCount = todayItems.filter(x => x.done).length;
+    const percent = todayItems.length ? Math.round(doneCount / todayItems.length * 100) : 0;
+    const tomorrow = addDaysFromISO(isoToday, 1);
+    const overdue = items.filter(x => !x.done && x.date && x.date < isoToday);
+    const inspectionsSoon = items
+        .filter(x => !x.done && String(x.type || "").includes("查驗") && (x.date === isoToday || x.date === tomorrow))
+        .sort((a, b) => String(a.date + (a.time || "")).localeCompare(String(b.date + (b.time || ""))));
+    const upcoming = items
+        .filter(x => !x.done && x.date > isoToday)
+        .sort((a, b) => String(a.date + (a.time || "")).localeCompare(String(b.date + (b.time || ""))))
+        .slice(0, 3);
+    const reminderCount = items.filter(x => !x.done && x.date >= isoToday && getReminderTimes(x).length > 0).length;
 
-    const todayItems =
-        data.filter(
-            x =>
-                x.date ===
-                isoToday
-        );
+    const now = new Date();
+    const weekday = ["週日", "週一", "週二", "週三", "週四", "週五", "週六"][now.getDay()];
+    const dateText = `${now.getMonth() + 1} 月 ${now.getDate()} 日 ${weekday}`;
+    const projectCounts = new Map();
+    todayItems.forEach(x => projectCounts.set(String(x.projectId), (projectCounts.get(String(x.projectId)) || 0) + 1));
+    const mainProjectId = [...projectCounts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+    const mainProject = mainProjectId ? getProject(mainProjectId)?.name : "";
+    const heroSub = todayItems.length
+        ? `今天 ${todayItems.length} 件事${inspectionsSoon.length ? "，先把查驗準備好" : ""}。`
+        : "今天還沒有安排，想到什麼先記下來。";
 
-
-    const upcoming =
-        data
-            .filter(
-                x =>
-                    x.date >=
-                    isoToday &&
-                    !x.done
-            )
-            .sort(
-                (a, b) =>
-                    (
-                        a.date +
-                        (a.time || "")
-                    ).localeCompare(
-                        b.date +
-                        (b.time || "")
-                    )
-            )
-            .slice(0, 7);
-
-
-    const pending =
-        items.filter(
-            x =>
-                !x.done
-        ).length;
-
-
-    const reminders =
-        items.filter(
-            x =>
-                !x.done &&
-                x.date >= isoToday &&
-                getReminderTimes(x).length > 0
-        ).length;
-
-
-    const activeProjects =
-        projects.filter(
-            x =>
-                !x.archived
-        ).length;
-
+    let alert = "";
+    if (inspectionsSoon.length) {
+        const first = inspectionsSoon[0];
+        const when = first.date === isoToday ? "今天" : "明天";
+        alert = `
+            <button type="button" class="yh-alert" onclick="goToPage('inspection')">
+                <span class="yh-alert-ic" aria-hidden="true">🧾</span>
+                <span><b>${when}有查驗${inspectionsSoon.length > 1 ? `（共 ${inspectionsSoon.length} 件）` : ""}</b>
+                <span>${esc(first.time ? first.time + " " : "")}${esc(getProject(first.projectId)?.name || "")} ${esc(first.title)}，先確認清單與材料。</span></span>
+            </button>`;
+    } else if (overdue.length) {
+        alert = `
+            <button type="button" class="yh-alert" onclick="goToPage('records')">
+                <span class="yh-alert-ic" aria-hidden="true">⚠️</span>
+                <span><b>有 ${overdue.length} 件逾期未結</b>
+                <span>最舊的是 ${esc(overdue.slice().sort((a, b) => String(a.date).localeCompare(String(b.date)))[0].title)}，今天順手清掉。</span></span>
+            </button>`;
+    }
 
     app.innerHTML = `
-
-        <div class="grid stats">
-
-            <div class="stat">
-
-                <div class="stat-label">
-                    今日工作
+    <div class="yh-home">
+        <section class="yh-hero">
+            <div class="yh-hero-row">
+                <div>
+                    <small>${esc(dateText)}${mainProject ? ` · ${esc(mainProject)}` : ""}</small>
+                    <h2>${esc(homeGreeting())} ☀️</h2>
+                    <p>${esc(heroSub)}</p>
                 </div>
-
-                <div class="stat-value">
-                    ${todayItems.length}
-                </div>
-
+                <button type="button" class="yh-bell" onclick="goToPage('reminders')" aria-label="提醒中心">🔔${reminderCount ? "<i></i>" : ""}</button>
             </div>
-
-
-            <div class="stat">
-
-                <div class="stat-label">
-                    待處理
+            <svg class="yh-skyline" viewBox="0 0 430 54" preserveAspectRatio="none" width="100%" height="54" aria-hidden="true"><path d="M0 54V34h34V18h22v16h28V8h30v26h34V22h24v12h36V12h28v22h32V26h26v8h34V16h28v18h30v20z" fill="#08302e"/></svg>
+        </section>
+        <div class="yh-body">
+            ${alert}
+            <section class="yh-progress" ${alert ? "" : 'style="margin-top:14px"'}>
+                <div class="yh-ring" style="--p:${percent}"><i>${percent}%</i></div>
+                <div>
+                    <b>今日進度</b>
+                    <p>${todayItems.length
+                        ? (doneCount === todayItems.length
+                            ? "全部完成，今天可以安心收尾了。"
+                            : `已完成 ${doneCount} / ${todayItems.length}，照這個節奏傍晚能收尾。`)
+                        : "今天沒有安排事項，可以先用下面快速記錄。"}</p>
                 </div>
+            </section>
 
-                <div class="stat-value">
-                    ${pending}
-                </div>
+            <div class="yh-sec"><h3>今日工作</h3><span>點卡片打勾完成</span></div>
+            ${todayItems.length
+                ? todayItems.map(homeTaskCard).join("")
+                : `<div class="yh-empty">今天沒有安排事項。<br>現場想到什麼，用下面快速記錄先丟進來。</div>`}
 
+            <div class="yh-quick">
+                <button type="button" class="yh-q1" onclick="window.YaoWorkCamera?.open()"><span aria-hidden="true">📷</span>工作拍照</button>
+                <button type="button" class="yh-q2" onclick="homeVoiceRecord()"><span aria-hidden="true">🎙️</span>語音記錄</button>
+                <button type="button" class="yh-q3" onclick="openInboxModal()"><span aria-hidden="true">✏️</span>快速記錄</button>
             </div>
+            <button type="button" class="yh-close" onclick="homeCloseout()">🌙 今日收尾 · 產生日誌素材</button>
 
+            <button type="button" class="yh-strip" onclick="goToPage('inbox')">
+                <span aria-hidden="true">📥</span>
+                <span><b>待整理 ${inboxNotes.length} 筆</b>
+                <small>${inboxNotes.length ? esc((inboxNotes[0]?.text || "").replace(/\s+/g, " ").slice(0, 60)) : "臨時想到的事情，可以先快速記在這裡。"}</small></span>
+                <span class="yh-arrow">查看 →</span>
+            </button>
 
-            <div
-                class="stat"
-                style="cursor:pointer"
-                onclick="goToPage('reminders')"
-            >
-
-                <div class="stat-label">
-                    即將提醒
-                </div>
-
-                <div class="stat-value">
-                    ${reminders}
-                </div>
-
-            </div>
-
-
-            <div class="stat">
-
-                <div class="stat-label">
-                    進行中案場
-                </div>
-
-                <div class="stat-value">
-                    ${activeProjects}
-                </div>
-
-            </div>
-
+            ${upcoming.length ? `
+            <section class="yh-upcoming">
+                <div class="yh-sec"><h3>接下來</h3><span>之後的安排</span></div>
+                ${upcoming.map(item => {
+                    const [icon, iconClass] = homeTaskIcon(item);
+                    return `
+                    <div class="yh-task" role="button" tabindex="0" onclick="editItem('${esc(item.id)}')"
+                         onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();editItem('${esc(item.id)}')}">
+                        <span class="yh-ic ${iconClass}" aria-hidden="true">${icon}</span>
+                        <span class="yh-task-body"><b>${esc(item.title)}</b>
+                        <small>${esc(getProject(item.projectId)?.name || "未指定案場")} · ${esc(item.type || "工作")}</small></span>
+                        <span class="yh-time">${esc(formatDate(item.date))}${item.time ? " " + esc(item.time) : ""}</span>
+                    </div>`;
+                }).join("")}
+            </section>` : ""}
         </div>
-
-
-        <div
-            class="dashboard-inbox-card ${inboxNotes.length ? "has-notes" : ""}"
-            onclick="goToPage('inbox')"
-            role="button"
-            tabindex="0"
-            onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();goToPage('inbox')}"
-        >
-            <div class="dashboard-inbox-icon">📥</div>
-
-            <div class="dashboard-inbox-body">
-                <div class="dashboard-inbox-title">
-                    待整理
-                    <span class="dashboard-inbox-count">
-                        ${inboxNotes.length}
-                    </span>
-                </div>
-
-                <div class="dashboard-inbox-preview">
-                    ${
-                        inboxNotes.length
-                        ? esc((inboxNotes[0]?.text || "").replace(/\s+/g, " ").slice(0, 70))
-                        : "臨時想到的事情，可以先快速記在這裡。"
-                    }
-                </div>
-            </div>
-
-            <div class="dashboard-inbox-arrow">
-                查看 →
-            </div>
-        </div>
-
-
-        <div
-            class="grid two-col dashboard-work-grid"
-            style="margin-top:16px"
-        >
-
-            <div class="card">
-
-                <h3>
-                    今天要處理
-                </h3>
-
-                <div class="list">
-
-                    ${
-                        todayItems.length
-                        ?
-                        todayItems
-                            .map(itemRow)
-                            .join("")
-                        :
-                        `
-                        <div class="empty">
-                            今天沒有安排事項
-                        </div>
-                        `
-                    }
-
-                </div>
-
-            </div>
-
-
-            <div class="card">
-
-                <h3>
-                    接下來
-                </h3>
-
-                <div class="list">
-
-                    ${
-                        upcoming.length
-                        ?
-                        upcoming
-                            .map(itemRow)
-                            .join("")
-                        :
-                        `
-                        <div class="empty">
-                            目前沒有待辦
-                        </div>
-                        `
-                    }
-
-                </div>
-
-            </div>
-
-        </div>
-
-    `;
-
+    </div>`;
 }
 
 
@@ -7473,6 +7496,15 @@ window.toggleArchive =
 
 window.goToPage =
     goToPage;
+
+window.homeVoiceRecord =
+    homeVoiceRecord;
+
+window.yaoHomeVoice =
+    homeVoiceRecord;
+
+window.homeCloseout =
+    homeCloseout;
 
 
 /* =========================================================

@@ -40,7 +40,7 @@ import {
 import {capturePlan} from './capture-plan.js';
 import {fieldList,projectSummaryCard,rowCard,showUndo,splitChecklist,rowChecklist,frequentThings,noteEditing} from './field-views.js';
 
-import {createAdministration} from "./admin.js?v=20261215-1";
+import {createAdministration} from "./admin.js?v=20261215-2";
 import {createAdminStore} from "./admin-store.js";
 import {reminderMoments, telegramSchedule, validReminderTime} from "./reminder-core.js";
 
@@ -2226,38 +2226,141 @@ function homeTaskCard(item) {
         </div>`;
 }
 
-/* 語音記錄：能用瀏覽器語音辨識就直接轉文字進隨手記，不支援就開快速記錄讓使用者用鍵盤麥克風。 */
-function homeVoiceRecord() {
-    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!Recognition) {
+/* 語音記錄：明確 overlay（聆聽中／即時文字／完成／取消）＋ timeout，任何路徑都清乾淨。
+   iOS Safari 辨識不穩：失敗一次就記住，之後直接開快速記錄用鍵盤麥克風，不再讓使用者卡。 */
+let voiceSession = null;
+const VOICE_UNRELIABLE_KEY = "yao-voice-unreliable";
+function voiceIsIOS() {
+    return /iPad|iPhone|iPod/.test(navigator.userAgent || "") ||
+        (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+function voiceFallback(message) {
+    openInboxModal();
+    toast(message || "可用鍵盤上的麥克風講，我幫你轉成文字");
+}
+function voiceOverlay() {
+    let el = document.querySelector("#yhVoiceOverlay");
+    if (el) return el;
+    el = document.createElement("div");
+    el.id = "yhVoiceOverlay";
+    el.className = "yh-voice hidden";
+    el.setAttribute("role", "dialog");
+    el.setAttribute("aria-modal", "true");
+    el.setAttribute("aria-label", "語音記錄");
+    el.innerHTML = `
+        <div class="yh-voice-card">
+            <div class="yh-voice-mic" aria-hidden="true">🎙️</div>
+            <h3>聆聽中…</h3>
+            <p class="yh-voice-hint">直接說話，講完按「完成」。不想錄了按「取消」。</p>
+            <div class="yh-voice-text" id="yhVoiceText" aria-live="polite">還沒聽到聲音…</div>
+            <div class="yh-voice-actions">
+                <button type="button" class="yh-voice-cancel" id="yhVoiceCancel">取消</button>
+                <button type="button" class="yh-voice-done" id="yhVoiceDone">完成</button>
+            </div>
+        </div>`;
+    document.body.appendChild(el);
+    el.querySelector("#yhVoiceCancel").addEventListener("click", () => endVoiceSession("cancel"));
+    el.querySelector("#yhVoiceDone").addEventListener("click", () => endVoiceSession("done"));
+    el.addEventListener("click", event => { if (event.target === el) endVoiceSession("cancel"); });
+    return el;
+}
+function cleanupVoiceSession(session) {
+    clearTimeout(session.noSpeechTimer);
+    clearTimeout(session.totalTimer);
+    voiceOverlay().classList.add("hidden");
+    document.body.classList.remove("yh-voice-open");
+    if (voiceSession === session) voiceSession = null;
+}
+function endVoiceSession(reason, errorCode) {
+    const session = voiceSession;
+    if (!session || session.ended) return;
+    session.ended = true;
+    const text = `${session.finalText}${session.interimText}`.trim();
+    cleanupVoiceSession(session);
+    try { reason === "done" ? session.recognition.stop() : session.recognition.abort(); } catch {}
+    if (reason === "cancel") { toast("已取消語音記錄"); return; }
+    if (reason === "done" || reason === "ended") {
+        if (text) {
+            openInboxModal();
+            const field = document.querySelector("#inboxText");
+            if (field) {
+                field.value = text;
+                field.dispatchEvent(new Event("input", { bubbles: true }));
+                field.focus({ preventScroll: true });
+            }
+        } else if (reason === "done") {
+            voiceFallback("沒聽到內容，先用鍵盤麥克風講也可以");
+        }
+        return;
+    }
+    // error / timeout：iOS 或嚴重錯誤記住不可靠，下次直接 fallback
+    const serious = ["not-allowed", "service-not-allowed", "audio-capture", "network"].includes(errorCode);
+    if (voiceIsIOS() || serious) {
+        try { localStorage.setItem(VOICE_UNRELIABLE_KEY, "1"); } catch {}
+    }
+    if (reason === "timeout") voiceFallback("語音等太久先停了，可用鍵盤上的麥克風講");
+    else if (errorCode === "not-allowed" || errorCode === "service-not-allowed")
+        voiceFallback("麥克風未授權，可用鍵盤上的麥克風講");
+    else if (text) { // 已有文字就保留，不要白講
         openInboxModal();
-        toast("這台裝置不支援直接語音辨識，可用鍵盤上的麥克風講");
+        const field = document.querySelector("#inboxText");
+        if (field) { field.value = text; field.dispatchEvent(new Event("input", { bubbles: true })); }
+    } else voiceFallback("語音辨識沒成功，可用鍵盤上的麥克風講");
+}
+function homeVoiceRecord() {
+    if (voiceSession) { voiceOverlay().classList.remove("hidden"); return; }
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    let unreliable = false;
+    try { unreliable = localStorage.getItem(VOICE_UNRELIABLE_KEY) === "1"; } catch {}
+    if (!Recognition || unreliable) {
+        voiceFallback(unreliable ? "這台裝置語音辨識不穩，改用鍵盤上的麥克風講" : undefined);
         return;
     }
     const recognition = new Recognition();
     recognition.lang = "zh-TW";
-    recognition.interimResults = false;
+    recognition.interimResults = true;
+    recognition.continuous = true;
     recognition.maxAlternatives = 1;
-    toast("🎙️ 請開始說話…");
+    const session = { recognition, finalText: "", interimText: "", ended: false, heard: false,
+        noSpeechTimer: null, totalTimer: null };
+    voiceSession = session;
+    const overlay = voiceOverlay();
+    overlay.querySelector("#yhVoiceText").textContent = "還沒聽到聲音…";
+    overlay.classList.remove("hidden");
+    document.body.classList.add("yh-voice-open");
+    const armNoSpeech = () => {
+        clearTimeout(session.noSpeechTimer);
+        session.noSpeechTimer = setTimeout(() => endVoiceSession("timeout"), 8000);
+    };
+    armNoSpeech();
+    session.totalTimer = setTimeout(() => endVoiceSession(session.heard ? "done" : "timeout"), 20000);
+    recognition.onspeechstart = () => { session.heard = true; armNoSpeech(); };
     recognition.onresult = event => {
-        const text = event.results?.[0]?.[0]?.transcript?.trim() || "";
-        openInboxModal();
-        const field = document.querySelector("#inboxText");
-        if (field && text) {
-            field.value = text;
-            field.dispatchEvent(new Event("input", { bubbles: true }));
-            field.focus({ preventScroll: true });
+        session.heard = true;
+        armNoSpeech();
+        let interim = "";
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+            const result = event.results[i];
+            const transcript = result[0]?.transcript || "";
+            if (result.isFinal) session.finalText += transcript;
+            else interim += transcript;
         }
+        session.interimText = interim;
+        const shown = `${session.finalText}${interim}`.trim();
+        overlay.querySelector("#yhVoiceText").textContent = shown || "還沒聽到聲音…";
     };
     recognition.onerror = event => {
-        if (event.error === "not-allowed" || event.error === "service-not-allowed") {
-            openInboxModal();
-            toast("麥克風未授權，可用鍵盤上的麥克風講");
-        } else if (event.error !== "aborted" && event.error !== "no-speech") {
-            toast("語音辨識失敗，請再試一次");
-        }
+        if (event.error === "aborted") { if (!session.ended) endVoiceSession("cancel"); return; }
+        endVoiceSession("error", event.error);
     };
-    try { recognition.start(); } catch { openInboxModal(); }
+    recognition.onend = () => { if (!session.ended) endVoiceSession(session.heard || session.finalText ? "ended" : "timeout"); };
+    try { recognition.start(); }
+    catch {
+        session.ended = true;
+        cleanupVoiceSession(session);
+        try { localStorage.setItem(VOICE_UNRELIABLE_KEY, "1"); } catch {}
+        voiceFallback("語音辨識啟動失敗，可用鍵盤上的麥克風講");
+    }
 }
 
 /* 今日收尾：彙整今日完成／未結／本機照片，產生文字複製到剪貼簿。 */
@@ -2310,7 +2413,15 @@ async function homeCloseout() {
     }
 }
 
+let dashboardSig = "";
 function renderDashboard(data) {
+    // Firestore 同步常送來內容相同的 snapshot；簽章沒變就跳過整頁 innerHTML 重建，減少頓挫。
+    const sig = [isoToday, new Date().getHours(), inboxNotes.length, inboxNotes[0]?.text || "",
+        projects.map(p => p.id + p.name).join("|"),
+        items.map(x => [x.id, x.date, x.time, x.done ? 1 : 0, x.title, x.projectId, x.type, x.note].join(":")).join("|")
+    ].join("#");
+    if (sig === dashboardSig && app.querySelector(".yh-home")) return;
+    dashboardSig = sig;
     const byTime = (a, b) => String(a.time || "99:99").localeCompare(String(b.time || "99:99"));
     const todayItems = items.filter(x => x.date === isoToday)
         .sort((a, b) => Number(a.done) - Number(b.done) || byTime(a, b));
@@ -2353,7 +2464,7 @@ function renderDashboard(data) {
             <button type="button" class="yh-alert" onclick="goToPage('records')">
                 <span class="yh-alert-ic" aria-hidden="true">⚠️</span>
                 <span><b>有 ${overdue.length} 件逾期未結</b>
-                <span>最舊的是 ${esc(overdue.slice().sort((a, b) => String(a.date).localeCompare(String(b.date)))[0].title)}，今天順手清掉。</span></span>
+                <span>最舊的是 ${esc(overdue.reduce((old, x) => String(x.date) < String(old.date) ? x : old, overdue[0]).title)}，今天順手清掉。</span></span>
             </button>`;
     }
 
